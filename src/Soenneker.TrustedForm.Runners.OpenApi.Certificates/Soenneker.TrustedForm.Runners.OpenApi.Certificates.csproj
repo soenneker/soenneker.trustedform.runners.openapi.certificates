@@ -56,6 +56,6 @@
         <PackageReference Include="Soenneker.Kiota.Util" Version="11.0.212" />
         <PackageReference Include="Soenneker.Managers.Runners" Version="11.0.2786" />
         <PackageReference Include="Soenneker.Utils.File.Download" Version="11.0.1890" />
-        <PackageReference Include="Soenneker.Utils.Yaml" Version="11.0.273" />
+        <PackageReference Include="Soenneker.Utils.Yaml" Version="11.0.274" />
     </ItemGroup>
 </Project>
