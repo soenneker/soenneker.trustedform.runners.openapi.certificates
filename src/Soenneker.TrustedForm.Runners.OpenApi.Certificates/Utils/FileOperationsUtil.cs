@@ -11,7 +11,7 @@ using Soenneker.Utils.Dotnet.Abstract;
 using Soenneker.Utils.Environment;
 using Soenneker.Utils.Directory.Abstract;
 using Soenneker.Utils.File.Abstract;
-using Soenneker.Utils.Json;
+using System.Text.Json;
 using System.Collections.Generic;
 using Soenneker.Utils.Path.Abstract;
 using Soenneker.Utils.Process.Abstract;
@@ -26,6 +26,11 @@ namespace Soenneker.TrustedForm.Runners.OpenApi.Certificates.Utils;
 
 public sealed class FileOperationsUtil : IFileOperationsUtil
 {
+    private static readonly Action<ILogger, string, Exception?> _fileDeleted =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted file: {FilePath}");
+    private static readonly Action<ILogger, string, Exception?> _directoryDeleted =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted empty directory: {DirectoryPath}");
+
     private readonly ILogger<FileOperationsUtil> _logger;
     private readonly IGitUtil _gitUtil;
     private readonly IDotnetUtil _dotnetUtil;
@@ -62,14 +67,8 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         string tempFilePath1 = await _pathUtil.GetRandomTempFilePath("json", cancellationToken);
         await _yamlUtil.SaveAsJson(yamlPath, tempFilePath1, true, cancellationToken);
-        string content = await _fileUtil.Read(tempFilePath1, cancellationToken: cancellationToken).NoSync();
-
-        using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(content);
-        string formatted = JsonUtil.Serialize(document, FormattingJsonContext.Default.JsonDocument);
-
         string tempFilePath2 = await _pathUtil.GetRandomTempFilePath("json", cancellationToken);
-
-        await _fileUtil.Write(tempFilePath2, formatted, cancellationToken: cancellationToken);
+        await FormatDocument(tempFilePath1, tempFilePath2, cancellationToken);
 
         string gitDirectory = await _gitUtil.CloneToTempDirectory($"https://github.com/soenneker/{Constants.Library.ToLowerInvariantFast()}",
             cancellationToken: cancellationToken);
@@ -90,9 +89,9 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await DeleteAllExceptCsproj(srcDirectory, cancellationToken);
 
         await _kiotaUtil.Generate(fixedFilePath, "TrustedFormCertificatesOpenApiClient", Constants.Library, gitDirectory, cancellationToken).NoSync();
-        await _openApiFixer.SanitizeGeneratedEnumMembers(Path.Combine(gitDirectory, "src", Constants.Library), cancellationToken).NoSync();
+        await _openApiFixer.SanitizeGeneratedEnumMembers(srcDirectory, cancellationToken).NoSync();
 
-        await BuildAndPush(gitDirectory, cancellationToken).NoSync();
+        await BuildAndPush(gitDirectory, srcDirectory, cancellationToken).NoSync();
     }
 
     /// <summary>
@@ -112,8 +111,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             if (!file.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             {
                 await _fileUtil.Delete(file, ignoreMissing: true, log: false, cancellationToken);
-                if (_logger.IsEnabled(LogLevel.Information))
-                    _logger.LogInformation("Deleted file: {FilePath}", file);
+                _fileDeleted(_logger, file, null);
             }
         }
 
@@ -126,19 +124,36 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
             {
                 await _directoryUtil.Delete(dir, cancellationToken);
-                if (_logger.IsEnabled(LogLevel.Information))
-                    _logger.LogInformation("Deleted empty directory: {DirectoryPath}", dir);
+                _directoryDeleted(_logger, dir, null);
             }
         }
     }
 
-    private async ValueTask BuildAndPush(string gitDirectory, CancellationToken cancellationToken)
+    private async ValueTask FormatDocument(string source, string destination, CancellationToken cancellationToken)
     {
-        string projFilePath = Path.Combine(gitDirectory, "src", Constants.Library, $"{Constants.Library}.csproj");
+        JsonDocument document;
+        await using (FileStream stream = _fileUtil.OpenRead(source))
+        {
+            int first = stream.ReadByte();
+            stream.Position = 0;
+            document = first is 0xff or 0xfe or 0
+                ? JsonDocument.Parse(await _fileUtil.Read(source, cancellationToken: cancellationToken))
+                : await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        }
 
-        await _dotnetUtil.Restore(projFilePath, cancellationToken: cancellationToken);
+        using (document)
+        {
+            await _fileUtil.WriteAtomically(destination,
+                (stream, token) => new ValueTask(JsonSerializer.SerializeAsync(stream, document, FormattingJsonContext.Default.JsonDocument, token)),
+                cancellationToken: cancellationToken);
+        }
+    }
 
-        bool successful = await _dotnetUtil.Build(projFilePath, true, "Release", false, cancellationToken: cancellationToken);
+    private async ValueTask BuildAndPush(string gitDirectory, string srcDirectory, CancellationToken cancellationToken)
+    {
+        string projFilePath = Path.Combine(srcDirectory, Constants.Library + ".csproj");
+
+        bool successful = await _dotnetUtil.Build(projFilePath, true, "Release", restore: true, cancellationToken: cancellationToken);
 
         if (!successful)
             throw new InvalidOperationException("The generated TrustedForm Certificate API client did not build successfully.");
