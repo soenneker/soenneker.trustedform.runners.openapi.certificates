@@ -17,7 +17,6 @@ using Soenneker.Utils.Path.Abstract;
 using Soenneker.Utils.Process.Abstract;
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.Extensions.Task;
@@ -28,8 +27,6 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 {
     private static readonly Action<ILogger, string, Exception?> _fileDeleted =
         LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted file: {FilePath}");
-    private static readonly Action<ILogger, string, Exception?> _directoryDeleted =
-        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted empty directory: {DirectoryPath}");
 
     private readonly ILogger<FileOperationsUtil> _logger;
     private readonly IGitUtil _gitUtil;
@@ -115,18 +112,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             }
         }
 
-        List<string> dirs = await _directoryUtil.GetAllDirectoriesRecursively(directoryPath, cancellationToken);
-        // Process children before parents without allocating LINQ sorting buffers.
-        dirs.Sort(static (left, right) => right.Length.CompareTo(left.Length));
-        foreach (string dir in dirs)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
-            {
-                await _directoryUtil.Delete(dir, cancellationToken);
-                _directoryDeleted(_logger, dir, null);
-            }
-        }
+        await _directoryUtil.DeleteEmptyDirectories(directoryPath, cancellationToken);
     }
 
     private async ValueTask FormatDocument(string source, string destination, CancellationToken cancellationToken)
